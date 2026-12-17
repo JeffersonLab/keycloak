@@ -214,8 +214,9 @@ the pull request's required checks.
 
 - Changelog eligibility/types and Breaking trailers: unused; this adoption adds no release
   trailer requirements.
-- Queue: the period's JeffersonLab organization project. You cannot add items to it; report
-  the pull requests and issues you opened so the person can add them.
+- Queue: the period's GitHub organization project. A scheduled job adds issues labeled
+  `source::ai`, and pull requests with that label and no linked issue. Label what you open;
+  don't ask the person to add it.
 - Release trigger: a change to `VERSION` on `main` creates a tag, a GitHub release, and a Docker
   image on Docker Hub. Never change `VERSION` unless asked. When asked, open a pull request
   changing only `VERSION`, with the commit message `Bump version from X.Y.Z to X.Y.Z`.
