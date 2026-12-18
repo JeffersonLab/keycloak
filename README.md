@@ -58,7 +58,7 @@ Environment variables:
 - Four users are created all with the password `password`: jadams, jdoe, jsmith, and tbrown
 - All users have ${KC_RESOURCE}-user role.  jdoe and tbrown have ${KC_RESOURCE}-admin role
 - Client has KC_UPDATE_CLIENT_ROLES_MAPPER unset by default
-- The client's service account can read users and roles with the Admin REST API.  Keycloak 26.8.2 and later accept only tokens with the `kc-admin-api` client scope there, which `create_client` adds.  For a client created on an earlier version, run `add_admin_api_scope` (see Notes on Client Tools)
+- The client's service account can read users and roles with the Admin REST API.  Keycloak 26.8.2 and later accept only tokens with the `kc-admin-api` client scope there, which `create_client` adds.  It is in the tokens of users who log in through the client too, so the Admin API accepts those with whatever admin roles the user has, as it did before 26.8.2.  For a client created on an earlier version, run `add_admin_api_scope` (see Notes on Client Tools)
 
 **Notes on Setup and Persistence:**
 - The setup scripts run once, after Keycloak first starts, and then the entrypoint writes a `setup-complete` marker file.  The container is healthy only once the marker exists and Keycloak responds at KC_BACKEND_URL.
