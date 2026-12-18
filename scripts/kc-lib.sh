@@ -122,6 +122,8 @@ create_client() {
 # the built-in client scope kc-admin-api as a default scope. Since 26.8.2, Keycloak answers 401 to
 # tokens without it, whatever roles they carry. Run it for each client that calls the Admin API and
 # was created before the upgrade. It can run again, and does nothing on a Keycloak without the scope.
+# The scope goes in all of the client's tokens, also those of users who log in through it, so the
+# Admin API accepts them too, with whatever admin roles the user has.
 # Required: KC_CLIENT_NAME KC_HOME KC_REALM
 add_admin_api_scope() {
   _require_vars KC_CLIENT_NAME KC_HOME KC_REALM || return
@@ -132,6 +134,8 @@ add_admin_api_scope() {
     _log "Realm '${KC_REALM}' has no kc-admin-api client scope; nothing to add"
     return 0
   fi
+
+  _log "Adding client scope 'kc-admin-api' to client '${KC_CLIENT_NAME}'"
   _kcadm update "clients/${KC_CLIENT_NAME}/default-client-scopes/${scope_id}" -r "${KC_REALM}"
 }
 
