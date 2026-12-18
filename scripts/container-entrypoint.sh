@@ -10,42 +10,17 @@ else
     SETUP_MARKER="${KC_HOME}/setup-complete"
 fi
 
-# Pass docker stop's SIGTERM (or Ctrl-C's SIGINT) on to Keycloak, wait for it to shut down, and exit with its status
-function stop_keycloak {
-  echo "CONTAINER: Stopping Keycloak..."
-  kill -TERM "${KC_PID}" 2>/dev/null
-  wait "${KC_PID}"
-  exit $?
-}
-
-trap stop_keycloak TERM INT
-
-echo "--------------------------"
-echo "| Step 1: Start Keycloak |"
-echo "--------------------------"
-
-# start-dev implies --hostname-strict false --http-enabled true
-${KC_HOME}/bin/kc.sh start-dev --hostname ${KC_FRONTEND_URL} --hostname-admin ${KC_FRONTEND_URL} --hostname-backchannel-dynamic true --hostname-debug true --http-relative-path ${KC_HTTP_RELATIVE_PATH} &
-KC_PID=$!
+# Waits for Keycloak to answer, then runs the setup scripts unless they have run before.  Runs in the background:
+# Keycloak itself has to be the container's main process (see the end of this file).  If Keycloak exits, the
+# container stops and this stops with it.
+function configure_keycloak {
 
 echo "--------------------------------------"
 echo "| Step 2: Wait for Keycloak to start |"
 echo "--------------------------------------"
 
-if [[ -z "${KC_BACKEND_URL}" ]]; then
-    echo "Skipping Keycloak Setup: Must provide KC_BACKEND_URL in environment"
-    wait "${KC_PID}"
-    exit $?
-fi
-
 until curl ${KC_BACKEND_URL} -sf -o /dev/null;
 do
-  if ! kill -0 "${KC_PID}" 2>/dev/null; then
-    wait "${KC_PID}"
-    status=$?
-    echo "CONTAINER: Keycloak exited with status ${status} before it started"
-    exit ${status}
-  fi
   echo $(date) " Still waiting for Keycloak to start..."
   sleep 5
 done
@@ -138,8 +113,20 @@ echo "----------"
 echo "| READY! |"
 echo "----------"
 
-# Run until Keycloak exits, so the container stops with it and Docker's restart policy applies
-wait "${KC_PID}"
-status=$?
-echo "CONTAINER: Keycloak exited with status ${status}"
-exit ${status}
+}
+
+echo "--------------------------"
+echo "| Step 1: Start Keycloak |"
+echo "--------------------------"
+
+if [[ -z "${KC_BACKEND_URL}" ]]; then
+    echo "Skipping Keycloak Setup: Must provide KC_BACKEND_URL in environment"
+else
+    configure_keycloak &
+fi
+
+# exec makes kc.sh, and so Keycloak, the container's main process (PID 1).  docker stop's SIGTERM (or Ctrl-C's
+# SIGINT) then reaches Keycloak itself, which shuts down cleanly, and the container exits with Keycloak's status,
+# so Docker's restart policy applies.  Keycloak 26.8 warns at startup when kc.sh is not PID 1.
+# start-dev implies --hostname-strict false --http-enabled true
+exec ${KC_HOME}/bin/kc.sh start-dev --hostname ${KC_FRONTEND_URL} --hostname-admin ${KC_FRONTEND_URL} --hostname-backchannel-dynamic true --hostname-debug true --http-relative-path ${KC_HTTP_RELATIVE_PATH}
