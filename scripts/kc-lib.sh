@@ -52,8 +52,9 @@ create_realm() {
 }
 
 # Creates a client whose ID and client ID are KC_CLIENT_NAME. With a service account, gives it the
-# realm-management roles view-users, view-authorization and view-realm. Tries every step even if
-# one fails, and then returns non-zero.
+# realm-management roles view-users, view-authorization and view-realm, and runs
+# add_admin_api_scope so it can use them. Tries every step even if one fails, and then returns
+# non-zero.
 # Required: KC_CLIENT_NAME KC_HOME KC_REALM KC_REDIRECT_URIS KC_SECRET KC_SERVICE_ACCOUNT_ENABLED
 # Optional: KC_PROVIDES_CLIENT_ROLES: space-separated roles to create on the client
 # Optional: KC_ASSIGNED_CLIENT_ROLES: space-separated CLIENT_ID/ROLE roles of other clients to give
@@ -83,6 +84,7 @@ create_client() {
       _kcadm add-roles -r "${KC_REALM}" --uusername "${account}" --cclientid realm-management \
         --rolename "${role}" || rc=1
     done
+    add_admin_api_scope || rc=1
   fi
 
   # The client's own roles exist only within it, so they can't exist already.
@@ -114,6 +116,23 @@ create_client() {
     add_audience_mappers || rc=1
   fi
   return "${rc}"
+}
+
+# Lets the tokens of the client KC_CLIENT_NAME be used with the Admin REST API, by giving the client
+# the built-in client scope kc-admin-api as a default scope. Since 26.8.2, Keycloak answers 401 to
+# tokens without it, whatever roles they carry. Run it for each client that calls the Admin API and
+# was created before the upgrade. It can run again, and does nothing on a Keycloak without the scope.
+# Required: KC_CLIENT_NAME KC_HOME KC_REALM
+add_admin_api_scope() {
+  _require_vars KC_CLIENT_NAME KC_HOME KC_REALM || return
+  local scopes scope_id
+  scopes=$(_kcadm get client-scopes -r "${KC_REALM}" --fields id,name) || return
+  scope_id=$(jq -r '.[] | select(.name=="kc-admin-api") | .id' <<< "${scopes}") || return
+  if [[ -z "${scope_id}" ]]; then
+    _log "Realm '${KC_REALM}' has no kc-admin-api client scope; nothing to add"
+    return 0
+  fi
+  _kcadm update "clients/${KC_CLIENT_NAME}/default-client-scopes/${scope_id}" -r "${KC_REALM}"
 }
 
 # Creates a realm role.
