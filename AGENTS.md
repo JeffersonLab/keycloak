@@ -220,8 +220,14 @@ the pull request's required checks.
 - Release trigger: a change to `VERSION` on `main` creates a tag, a GitHub release, and a Docker
   image on Docker Hub. Never change `VERSION` unless asked. When asked, open a pull request
   changing only `VERSION`, with the commit message `Bump version from X.Y.Z to X.Y.Z`.
-- Release notes: write upgrade steps in the release pull request's description for the
-  maintainer to add to the release.
+- Release notes: in the release pull request's description, put highlights and upgrade steps
+  under a `## Release notes` heading (with `### Highlights` and `### Upgrade steps` under it).
+  When the pull request merges, the release workflow (container-workflows' `gh-release.yaml`
+  from v2.1.0) publishes that section, as written, above GitHub's generated notes. The section
+  ends at the next level-one or level-two heading, not at headings inside fenced code, so put
+  checks, decisions and attribution under their own `##` headings after it. Without that heading
+  the release gets only the generated notes. Rerunning the release job rewrites the release's
+  notes, discarding edits made on GitHub.
 - Required pull request check: `ci`, which builds the image. The Development section's local
   image build and runtime checks remain required on every change.
 - Review override: push review fixes as new commits; do not rewrite commits already reviewed,
