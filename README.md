@@ -50,6 +50,7 @@ Environment variables:
 | KC_PROVIDES_CLIENT_ROLES | Space separated listed of client roles (e.g, 'role') to create that are associated with this client.  Assigned as 'client_id/role'. |
 | KC_ASSIGNED_CLIENT_ROLES | Space separated listed of client roles (e.g, 'client_id/role') assigned to client's service account.  NOT created if missing. |
 | KC_PROVIDER_ID | The LDAP provider's component ID (optional).  Defaults to 22 characters derived from KC_REALM, the same on every install.  Must be a UUID or exactly 22 letters, digits, `_` and `-`.  See [Notes on LDAP](https://github.com/JeffersonLab/keycloak#configure) |
+| KC_TRUST_EMAIL | Trust Email switch of the identity provider that `create_idp` creates, true or false (optional).  Unset leaves Keycloak's default, off.  See [Notes on Identity Providers](https://github.com/JeffersonLab/keycloak#configure) |
 | KC_SKIP_DEFAULT_SETUP | If set to true, skips the default setup scripts (the unmodified copies of [defaults](https://github.com/JeffersonLab/keycloak/tree/main/scripts/defaults) in `/container-entrypoint-initdb.d`), so Keycloak starts with only the master realm and bootstrap admin.  Other scripts in `/container-entrypoint-initdb.d` still run (optional) |
 
 **Notes on Default Configuration:**
@@ -80,6 +81,14 @@ Environment variables:
   kcadm.sh create "user-storage/$(kcadm.sh get components -r ace -q name=ace-ldap-provider --fields id | jq -r .[0].id)/mappers/ace-ldap-role-mapper/sync?direction=fedToKeycloak" -r ace
   ```
   Syncing only adds roles: a role whose group was removed from LDAP stays in Keycloak until you delete it.
+
+**Notes on Identity Providers:**
+- `create_idp` creates a Keycloak OIDC identity provider, and `create_autolink_flow` a first login flow for it that links users to their existing accounts.  Keycloak 26.8.2 and later refuse to link, with "Invalid username or password", unless the provider reports the user's email as verified (the `email_verified` claim) or has Trust Email on.  Users who are already linked are not affected.
+- `KC_TRUST_EMAIL=true` makes `create_idp` turn Trust Email on, so Keycloak takes the email addresses the provider supplies as verified.  Turn it on only where the provider establishes who owns those addresses, such as one whose users come from your organization's directory.  If users can enter an address there that nobody checks, leave it off: a user could be linked to someone else's account.
+- To turn it on for a provider that exists already, with its alias and your realm in place of `my-idp` and `ace`:
+  ```
+  kcadm.sh update identity-provider/instances/my-idp -r ace -s trustEmail=true
+  ```
 
 ## Release
 1. Bump the version number in the VERSION file and commit and push to GitHub (using [Semantic Versioning](https://semver.org/)).

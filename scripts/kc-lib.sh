@@ -300,9 +300,17 @@ run_user_storage_sync() {
 # Creates a Keycloak OIDC identity provider.
 # Required: KC_ALIAS KC_AUTH_URL KC_CLIENT_NAME KC_DISPLAY_NAME KC_FIRST_LOGIN_FLOW KC_HOME
 #           KC_ISSUER_URL KC_JWKS_URL KC_LOGOUT_URL KC_REALM KC_SECRET KC_TOKEN_URL
+# Optional: KC_TRUST_EMAIL: true to take the email addresses the provider supplies as verified.
+#           Since 26.8.2, create_autolink_flow's flow needs it to link a user whose email the
+#           provider doesn't report as verified. Use it only if the provider establishes who owns
+#           the addresses.
 create_idp() {
   _require_vars KC_ALIAS KC_AUTH_URL KC_CLIENT_NAME KC_DISPLAY_NAME KC_FIRST_LOGIN_FLOW KC_HOME \
     KC_ISSUER_URL KC_JWKS_URL KC_LOGOUT_URL KC_REALM KC_SECRET KC_TOKEN_URL || return
+  local -a optional=()
+  if [[ -n "${KC_TRUST_EMAIL:-}" ]]; then
+    optional+=(-s trustEmail="${KC_TRUST_EMAIL}")
+  fi
   _kcadm create identity-provider/instances -r "${KC_REALM}" \
     -s alias="${KC_ALIAS}" \
     -s providerId=keycloak-oidc \
@@ -319,12 +327,15 @@ create_idp() {
     -s config.issuer="${KC_ISSUER_URL}" \
     -s config.jwksUrl="${KC_JWKS_URL}" \
     -s config.backchannelSupported=true \
-    -s config.clientSecret="${KC_SECRET}"
+    -s config.clientSecret="${KC_SECRET}" \
+    "${optional[@]}"
 }
 
 # Creates the authentication flow KC_ALIAS, to use as an identity provider's first login flow: it
-# creates the user if unique, or else links the brokered login to the existing user. Tries every
-# step even if one fails, and then returns non-zero.
+# creates the user if unique, or else links the brokered login to the existing user. Since 26.8.2,
+# Keycloak refuses to link unless the provider reports the user's email as verified or has Trust
+# Email on (KC_TRUST_EMAIL in create_idp). Tries every step even if one fails, and then returns
+# non-zero.
 # Required: KC_ALIAS KC_HOME KC_REALM
 create_autolink_flow() {
   _require_vars KC_ALIAS KC_HOME KC_REALM || return
