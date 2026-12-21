@@ -67,7 +67,7 @@ create_realm() {
 create_client() {
   _require_vars KC_CLIENT_NAME KC_HOME KC_REALM KC_REDIRECT_URIS KC_SECRET \
     KC_SERVICE_ACCOUNT_ENABLED || return
-  local rc=0 role clientid rolename
+  local rc=0 role clientid rolename id
   local account="service-account-${KC_CLIENT_NAME}"
 
   _kcadm create clients \
@@ -88,9 +88,15 @@ create_client() {
   fi
 
   # The client's own roles exist only within it, so they can't exist already.
-  for role in ${KC_PROVIDES_CLIENT_ROLES:-}; do
-    _kcadm create "clients/${KC_CLIENT_NAME}/roles" -r "${KC_REALM}" -s name="${role}" || rc=1
-  done
+  if [[ -n "${KC_PROVIDES_CLIENT_ROLES:-}" ]]; then
+    if id=$(_client_id); then
+      for role in ${KC_PROVIDES_CLIENT_ROLES}; do
+        _kcadm create "clients/${id}/roles" -r "${KC_REALM}" -s name="${role}" || rc=1
+      done
+    else
+      rc=1
+    fi
+  fi
 
   # Roles that another client provides, as CLIENT_ID/ROLE.
   for role in ${KC_ASSIGNED_CLIENT_ROLES:-}; do
@@ -127,16 +133,17 @@ create_client() {
 # Required: KC_CLIENT_NAME KC_HOME KC_REALM
 add_admin_api_scope() {
   _require_vars KC_CLIENT_NAME KC_HOME KC_REALM || return
-  local scopes scope_id
+  local scopes scope_id id
   scopes=$(_kcadm get client-scopes -r "${KC_REALM}" --fields id,name) || return
   scope_id=$(jq -r '.[] | select(.name=="kc-admin-api") | .id' <<< "${scopes}") || return
   if [[ -z "${scope_id}" ]]; then
     _log "Realm '${KC_REALM}' has no kc-admin-api client scope; nothing to add"
     return 0
   fi
+  id=$(_client_id) || return
 
   _log "Adding client scope 'kc-admin-api' to client '${KC_CLIENT_NAME}'"
-  _kcadm update "clients/${KC_CLIENT_NAME}/default-client-scopes/${scope_id}" -r "${KC_REALM}"
+  _kcadm update "clients/${id}/default-client-scopes/${scope_id}" -r "${KC_REALM}"
 }
 
 # Creates a realm role.
@@ -396,7 +403,8 @@ update_client_roles_mapper() {
   # The admin console (client -> client scopes -> dedicated scope -> mappers) offers a predefined
   # mapper, but the REST API doesn't seem to, so this copies the roles client scope's one instead.
   _require_vars KC_CLIENT_NAME KC_HOME KC_REALM || return
-  local scope_id mapper
+  local scope_id mapper id
+  id=$(_client_id) || return
 
   _log "Updating dedicated client scope roles mapper for '${KC_CLIENT_NAME}'"
 
@@ -409,7 +417,7 @@ update_client_roles_mapper() {
           | .config["id.token.claim"]="true"
           | .config["userinfo.token.claim"]="true"') || return
 
-  _kcadm create "clients/${KC_CLIENT_NAME}/protocol-mappers/models" -r "${KC_REALM}" \
+  _kcadm create "clients/${id}/protocol-mappers/models" -r "${KC_REALM}" \
     -f <(echo "${mapper}")
 }
 
@@ -427,10 +435,11 @@ update_client_roles_mapper() {
 # Required: KC_TOKEN_AUDIENCES: space-separated client IDs, such as 'my-app'
 add_audience_mappers() {
   _require_vars KC_CLIENT_NAME KC_HOME KC_REALM KC_TOKEN_AUDIENCES || return
-  local rc=0 audience existing
+  local rc=0 audience existing id
+  id=$(_client_id) || return
 
   # The audiences of the mappers the client has, whatever their names, one per line.
-  existing=$(_kcadm get "clients/${KC_CLIENT_NAME}/protocol-mappers/models" -r "${KC_REALM}" \
+  existing=$(_kcadm get "clients/${id}/protocol-mappers/models" -r "${KC_REALM}" \
     | jq -r '.[] | select(.protocolMapper=="oidc-audience-mapper")
              | .config["included.client.audience"] // empty') || return
 
@@ -441,7 +450,7 @@ add_audience_mappers() {
     fi
 
     _log "Adding audience '${audience}' to the tokens of client '${KC_CLIENT_NAME}'"
-    _kcadm create "clients/${KC_CLIENT_NAME}/protocol-mappers/models" -r "${KC_REALM}" \
+    _kcadm create "clients/${id}/protocol-mappers/models" -r "${KC_REALM}" \
       -s name="${audience}-audience" \
       -s protocol=openid-connect \
       -s protocolMapper=oidc-audience-mapper \
@@ -479,6 +488,22 @@ _require_vars() {
 # Runs kcadm.sh with the given arguments.
 _kcadm() {
   "${KC_HOME}/bin/kcadm.sh" "$@"
+}
+
+# Prints the ID of the client whose client ID is KC_CLIENT_NAME, which the Admin API wants in URLs.
+# For a client that create_client made the two are the same; for one made another way, such as in
+# the admin console, the ID is a UUID. Returns non-zero, saying so, if there is no such client.
+_client_id() {
+  local clients id
+  clients=$(_kcadm get clients -r "${KC_REALM}" -q clientId="${KC_CLIENT_NAME}" \
+    --fields id,clientId) || return
+  id=$(jq -r --arg name "${KC_CLIENT_NAME}" '.[] | select(.clientId==$name) | .id' \
+    <<< "${clients}") || return
+  if [[ -z "${id}" ]]; then
+    _err "Realm '${KC_REALM}' has no client with the client ID '${KC_CLIENT_NAME}'"
+    return 1
+  fi
+  echo "${id}"
 }
 
 # Arguments: user, password.
