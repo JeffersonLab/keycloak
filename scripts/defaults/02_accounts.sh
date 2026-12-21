@@ -48,3 +48,11 @@ KC_ROLE_NAME=${KC_RESOURCE}-user
 assign_role
 KC_ROLE_NAME=${KC_RESOURCE}-admin
 assign_role
+
+# Again after create_client, to map the roles that are new since.
+if [[ "${KC_FULL_SCOPE_ALLOWED:-}" == false ]]; then
+  echo "------------------------------"
+  echo "| Map Roles to Client Scopes |"
+  echo "------------------------------"
+  turn_off_full_scope
+fi

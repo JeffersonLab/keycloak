@@ -51,6 +51,9 @@ Environment variables:
 | KC_ASSIGNED_CLIENT_ROLES | Space separated listed of client roles (e.g, 'client_id/role') assigned to client's service account.  NOT created if missing. |
 | KC_PROVIDER_ID | The LDAP provider's component ID (optional).  Defaults to 22 characters derived from KC_REALM, the same on every install.  Must be a UUID or exactly 22 letters, digits, `_` and `-`.  See [Notes on LDAP](https://github.com/JeffersonLab/keycloak#configure) |
 | KC_TRUST_EMAIL | Trust Email switch of the identity provider that `create_idp` creates, true or false (optional).  Unset leaves Keycloak's default, off.  See [Notes on Identity Providers](https://github.com/JeffersonLab/keycloak#configure) |
+| KC_FULL_SCOPE_ALLOWED | If set to false, `create_client` turns off the client's deprecated `Full scope allowed` switch, after mapping the roles its tokens can carry (optional).  Unset leaves Keycloak's default, on.  See [Notes on Token Roles](https://github.com/JeffersonLab/keycloak#configure) |
+| KC_SCOPE_REALM_ROLES | With KC_FULL_SCOPE_ALLOWED=false, space separated list of the only realm roles the client's tokens can carry, besides those its service account has (optional).  Unset means every realm role.  They must exist |
+| KC_SCOPE_CLIENT_ROLES | With KC_FULL_SCOPE_ALLOWED=false, space separated list of other clients' roles (e.g, 'client_id/role') that the client's tokens can carry (optional).  They must exist |
 | KC_SKIP_DEFAULT_SETUP | If set to true, skips the default setup scripts (the unmodified copies of [defaults](https://github.com/JeffersonLab/keycloak/tree/main/scripts/defaults) in `/container-entrypoint-initdb.d`), so Keycloak starts with only the master realm and bootstrap admin.  Other scripts in `/container-entrypoint-initdb.d` still run (optional) |
 
 **Notes on Default Configuration:**
@@ -60,7 +63,7 @@ Environment variables:
 - All users have ${KC_RESOURCE}-user role.  jdoe and tbrown have ${KC_RESOURCE}-admin role
 - Client has KC_UPDATE_CLIENT_ROLES_MAPPER unset by default
 - The client's service account can read users and roles with the Admin REST API.  Keycloak 26.8.2 and later accept only tokens with the `kc-admin-api` client scope there, which `create_client` adds.  It is in the tokens of users who log in through the client too, so the Admin API accepts those with whatever admin roles the user has, as it did before 26.8.2.  For a client created on an earlier version, run `add_admin_api_scope` (see Notes on Client Tools)
-- Keycloak 26.8.0 and later log a `Full scope allowed` deprecation warning each time they issue a token to a client that `create_client` made.  It is expected: that switch is on by default, and nothing stops working until a future Keycloak removes it.  With the switch off a client's tokens carry only the roles in its scope mappings, so each role an application reads from a token, including each one synced from LDAP, needs a mapping; see "'Full scope allowed' switch on clients is deprecated" in Keycloak's [upgrading guide](https://www.keycloak.org/docs/latest/upgrading/index.html) before turning it off.  To silence the warning until then, set the container's environment variable `KC_LOG_LEVEL` to `info,org.keycloak.protocol.oidc.endpoints.TokenEndpoint.full-scope-allowed:error`
+- Keycloak 26.8.0 and later log a `Full scope allowed` deprecation warning each time they issue a token to a client that `create_client` made.  It is expected: that switch is on by default, and nothing stops working until a future Keycloak removes it.  Set `KC_FULL_SCOPE_ALLOWED=false` to turn it off, or see [Notes on Token Roles](https://github.com/JeffersonLab/keycloak#configure) for a client that exists already.  To silence the warning until then, set the container's environment variable `KC_LOG_LEVEL` to `info,org.keycloak.protocol.oidc.endpoints.TokenEndpoint.full-scope-allowed:error`
 
 **Notes on Setup and Persistence:**
 - The setup scripts run once, after Keycloak first starts, and then the entrypoint writes a `setup-complete` marker file.  The container is healthy only once the marker exists and Keycloak responds at KC_BACKEND_URL.
@@ -73,6 +76,15 @@ Environment variables:
 - A function whose variables are missing says which, and returns non-zero; it never exits the shell that sourced the library.
 - The older wrappers (`/realm-setup.sh`, `/client-setup.sh`, `/ldap-setup.sh`, ...) still take `ENV_FILE [FUNCTION]` and source `COMMON_ENV_FILE`, and run their default functions when none is named.  FUNCTION must be a `kc-lib.sh` function.
 
+**Notes on Token Roles:**
+- With a client's `Full scope allowed` switch on, its tokens carry every role the user has.  Keycloak deprecated the switch in 26.8.0 and will remove it.  With it off, tokens carry only the client's own roles and those the client has a scope mapping for; see "'Full scope allowed' switch on clients is deprecated" in Keycloak's [upgrading guide](https://www.keycloak.org/docs/latest/upgrading/index.html).
+- `turn_off_full_scope` adds the mappings first and then turns the switch off, so no token is issued without its roles in between.  If a mapping fails, it leaves the switch as it was.  `create_client` runs it when `KC_FULL_SCOPE_ALLOWED` is false.  For a client that exists already, run it once, with the client's env file:
+  ```
+  /kc-lib.sh -e /my.env login turn_off_full_scope
+  ```
+- It maps the roles the client's service account has, and every realm role, or only those in `KC_SCOPE_REALM_ROLES`.  A role of another client that users have directly, not through a realm role, is left out unless `KC_SCOPE_CLIENT_ROLES` names it, so check which ones your application reads.
+- **A realm role added later needs a mapping too.**  The mappings for every realm role are in one client scope, `all-realm-roles`, which the clients share.  After adding roles, run `map_all_realm_roles` once per realm, for any one of those clients.  After giving a service account a role of another client, run `turn_off_full_scope` again for its client.
+
 **Notes on LDAP:**
 - `create_ldap_storage_provider` names the provider `${KC_REALM}-ldap-provider`, and gives it a component ID from `KC_PROVIDER_ID` or else derived from `KC_REALM`.  With `KC_IMPORT` off, each user's ID (the `sub` claim) is `f:<component ID>:<username>`, which stays the same when Keycloak is reinstalled from scripts.  Changing the component ID changes every user's ID, which breaks clients that store it.
 - Keycloak logs `The given key is not a valid key per specification` at each login when the component ID is not a UUID or exactly 22 characters of letters, digits, `_` and `-`.
@@ -81,6 +93,10 @@ Environment variables:
   kcadm.sh create "user-storage/$(kcadm.sh get components -r ace -q name=ace-ldap-provider --fields id | jq -r .[0].id)/mappers/ace-ldap-role-mapper/sync?direction=fedToKeycloak" -r ace
   ```
   Syncing only adds roles: a role whose group was removed from LDAP stays in Keycloak until you delete it.
+- For clients with `Full scope allowed` off, a new LDAP group needs a mapping as well as a sync, or its role stays out of their tokens, also when a member's login made the role.  Run both, once per realm, with the env file of any one of those clients and `KC_PROVIDER` set to the LDAP provider's name:
+  ```
+  /kc-lib.sh -e /my.env login run_user_storage_sync map_all_realm_roles
+  ```
 
 **Notes on Identity Providers:**
 - `create_idp` creates a Keycloak OIDC identity provider, and `create_autolink_flow` a first login flow for it that links users to their existing accounts.  Keycloak 26.8.2 and later refuse to link, with "Invalid username or password", unless the provider reports the user's email as verified (the `email_verified` claim) or has Trust Email on.  Users who are already linked are not affected.

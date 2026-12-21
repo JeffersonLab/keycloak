@@ -64,6 +64,8 @@ create_realm() {
 # Optional: KC_UPDATE_CLIENT_ROLES_MAPPER: true to also run update_client_roles_mapper
 # Optional: KC_TOKEN_AUDIENCES: space-separated client IDs to name as audiences in the client's
 #           tokens; also runs add_audience_mappers
+# Optional: KC_FULL_SCOPE_ALLOWED: false to also run turn_off_full_scope, whose optional variables
+#           then apply too; Keycloak's default is on
 create_client() {
   _require_vars KC_CLIENT_NAME KC_HOME KC_REALM KC_REDIRECT_URIS KC_SECRET \
     KC_SERVICE_ACCOUNT_ENABLED || return
@@ -120,6 +122,11 @@ create_client() {
 
   if [[ -n "${KC_TOKEN_AUDIENCES:-}" ]]; then
     add_audience_mappers || rc=1
+  fi
+
+  # Last, so the service account has the roles that this maps.
+  if [[ "${KC_FULL_SCOPE_ALLOWED:-}" == false ]]; then
+    turn_off_full_scope || rc=1
   fi
   return "${rc}"
 }
@@ -461,6 +468,102 @@ add_audience_mappers() {
   return "${rc}"
 }
 
+#### Which roles tokens can carry
+
+# Turns off the deprecated 'Full scope allowed' switch of the client KC_CLIENT_NAME. With it on, the
+# client's tokens carry every role the user has; with it off, only the client's own roles and those
+# it has a scope mapping for. So this first adds the mappings, and leaves the switch on if any of
+# them fails, so that no token is issued without its roles:
+#   - for the roles the client's service account has, if it has one
+#   - for every realm role, with map_all_realm_roles, unless KC_SCOPE_REALM_ROLES is set
+#   - for the roles named in KC_SCOPE_REALM_ROLES and KC_SCOPE_CLIENT_ROLES, with add_scope_mappings
+# Other clients' roles that users have directly are left out of the tokens unless
+# KC_SCOPE_CLIENT_ROLES names them. It can run again, and then maps roles that are new since.
+# Required: KC_CLIENT_NAME KC_HOME KC_REALM
+# Optional: KC_SCOPE_REALM_ROLES: space-separated realm roles to map instead of all of them
+# Optional: KC_SCOPE_CLIENT_ROLES: space-separated CLIENT_ID/ROLE roles of other clients to map
+turn_off_full_scope() {
+  _require_vars KC_CLIENT_NAME KC_HOME KC_REALM || return
+  local rc=0 id
+  id=$(_client_id) || return
+
+  _map_service_account_roles "${id}" || rc=1
+  if [[ -z "${KC_SCOPE_REALM_ROLES:-}" ]]; then
+    map_all_realm_roles || rc=1
+  fi
+  if [[ -n "${KC_SCOPE_REALM_ROLES:-}${KC_SCOPE_CLIENT_ROLES:-}" ]]; then
+    add_scope_mappings || rc=1
+  fi
+  if (( rc )); then
+    _err "Left 'Full scope allowed' of client '${KC_CLIENT_NAME}' as it was: not every role could be mapped"
+    return "${rc}"
+  fi
+
+  _log "Turning off 'Full scope allowed' of client '${KC_CLIENT_NAME}'"
+  _kcadm update "clients/${id}" -r "${KC_REALM}" -s fullScopeAllowed=false
+}
+
+# Lets the client KC_CLIENT_NAME's tokens carry every realm role its users have, with 'Full scope
+# allowed' off. The mappings are in the client scope all-realm-roles, which this creates if needed
+# and gives to the client, and which all the realm's clients can share. It maps the roles there are
+# now, so run it again after adding roles, such as when run_user_storage_sync made one for a new LDAP
+# group: once per realm, for any one client, covers every client that has the scope.
+# Required: KC_CLIENT_NAME KC_HOME KC_REALM
+map_all_realm_roles() {
+  _require_vars KC_CLIENT_NAME KC_HOME KC_REALM || return
+  local id scopes scope_id roles
+  id=$(_client_id) || return
+
+  scopes=$(_kcadm get client-scopes -r "${KC_REALM}" --fields id,name) || return
+  scope_id=$(jq -r '.[] | select(.name=="all-realm-roles") | .id' <<< "${scopes}") || return
+  if [[ -z "${scope_id}" ]]; then
+    _log "Creating client scope 'all-realm-roles'"
+    scope_id=$(_kcadm create client-scopes -r "${KC_REALM}" -i \
+      -s name=all-realm-roles \
+      -s description="Lets tokens carry every realm role the user has" \
+      -s protocol=openid-connect \
+      -s 'attributes."include.in.token.scope"=false' \
+      -s 'attributes."display.on.consent.screen"=false') || return
+  fi
+
+  roles=$(_kcadm get roles -r "${KC_REALM}" --fields id,name) || return
+  _log "Mapping $(jq length <<< "${roles}") realm roles to client scope 'all-realm-roles'"
+  _map_roles "client-scopes/${scope_id}/scope-mappings/realm" "${roles}" || return
+
+  _log "Adding client scope 'all-realm-roles' to client '${KC_CLIENT_NAME}'"
+  _kcadm update "clients/${id}/default-client-scopes/${scope_id}" -r "${KC_REALM}"
+}
+
+# Lets the client KC_CLIENT_NAME's tokens carry the named roles, for users who have them, with 'Full
+# scope allowed' off. The roles must exist. It can run again. Tries every role even if one fails,
+# and then returns non-zero.
+# Required: KC_CLIENT_NAME KC_HOME KC_REALM
+# Optional: KC_SCOPE_REALM_ROLES: space-separated realm roles
+# Optional: KC_SCOPE_CLIENT_ROLES: space-separated CLIENT_ID/ROLE roles of other clients; the
+#           client's own roles don't need it
+add_scope_mappings() {
+  _require_vars KC_CLIENT_NAME KC_HOME KC_REALM || return
+  local rc=0 id role roles owner owner_id rolename
+  id=$(_client_id) || return
+
+  for rolename in ${KC_SCOPE_REALM_ROLES:-}; do
+    _log "Mapping realm role '${rolename}' to client '${KC_CLIENT_NAME}'"
+    roles=$(_kcadm get "roles/${rolename}" -r "${KC_REALM}" --fields id,name | jq -s .) \
+      && _map_roles "clients/${id}/scope-mappings/realm" "${roles}" || rc=1
+  done
+
+  for role in ${KC_SCOPE_CLIENT_ROLES:-}; do
+    owner=${role%%/*}
+    rolename=${role#*/}
+    _log "Mapping role '${rolename}' of client '${owner}' to client '${KC_CLIENT_NAME}'"
+    owner_id=$(_client_id "${owner}") \
+      && roles=$(_kcadm get "clients/${owner_id}/roles/${rolename}" -r "${KC_REALM}" \
+        --fields id,name | jq -s .) \
+      && _map_roles "clients/${id}/scope-mappings/clients/${owner_id}" "${roles}" || rc=1
+  done
+  return "${rc}"
+}
+
 #### Private helpers
 
 _log() {
@@ -490,20 +593,52 @@ _kcadm() {
   "${KC_HOME}/bin/kcadm.sh" "$@"
 }
 
-# Prints the ID of the client whose client ID is KC_CLIENT_NAME, which the Admin API wants in URLs.
-# For a client that create_client made the two are the same; for one made another way, such as in
+# Prints the ID of the client whose client ID is the argument, by default KC_CLIENT_NAME, which the
+# Admin API wants in URLs. For a client that create_client made the two are the same; for one made another way, such as in
 # the admin console, the ID is a UUID. Returns non-zero, saying so, if there is no such client.
 _client_id() {
-  local clients id
-  clients=$(_kcadm get clients -r "${KC_REALM}" -q clientId="${KC_CLIENT_NAME}" \
+  local clients id name="${1:-${KC_CLIENT_NAME}}"
+  clients=$(_kcadm get clients -r "${KC_REALM}" -q clientId="${name}" \
     --fields id,clientId) || return
-  id=$(jq -r --arg name "${KC_CLIENT_NAME}" '.[] | select(.clientId==$name) | .id' \
+  id=$(jq -r --arg name "${name}" '.[] | select(.clientId==$name) | .id' \
     <<< "${clients}") || return
   if [[ -z "${id}" ]]; then
-    _err "Realm '${KC_REALM}' has no client with the client ID '${KC_CLIENT_NAME}'"
+    _err "Realm '${KC_REALM}' has no client with the client ID '${name}'"
     return 1
   fi
   echo "${id}"
+}
+
+# Adds scope mappings for roles; those that are there already stay.
+# Arguments: the scope-mappings path, and a JSON list of roles with their id and name.
+_map_roles() {
+  if [[ -z "$2" || "$2" == "[]" ]]; then
+    _err "No roles to map to $1"
+    return 1
+  fi
+  _kcadm create "$1" -r "${KC_REALM}" -f - <<< "$2"
+}
+
+# Adds scope mappings to a client for the roles its service account has, if it has one.
+# Argument: the client's ID.
+_map_service_account_roles() {
+  local rc=0 client user_id mappings roles owner_id
+  client=$(_kcadm get "clients/$1" -r "${KC_REALM}" --fields serviceAccountsEnabled) || return
+  [[ $(jq .serviceAccountsEnabled <<< "${client}") == true ]] || return 0
+
+  _log "Mapping the roles of the service account of client '${KC_CLIENT_NAME}'"
+  user_id=$(_kcadm get "clients/$1/service-account-user" -r "${KC_REALM}" --fields id) || return
+  user_id=$(jq -r .id <<< "${user_id}") || return
+  mappings=$(_kcadm get "users/${user_id}/role-mappings" -r "${KC_REALM}") || return
+  roles=$(jq -c '[.realmMappings[]? | {id, name}]' <<< "${mappings}") || return
+  if [[ "${roles}" != "[]" ]]; then
+    _map_roles "clients/$1/scope-mappings/realm" "${roles}" || rc=1
+  fi
+  while read -r owner_id roles; do
+    _map_roles "clients/$1/scope-mappings/clients/${owner_id}" "${roles}" || rc=1
+  done < <(jq -r --arg id "$1" '.clientMappings[]? | select(.id != $id)
+    | "\(.id) \(.mappings | map({id, name}) | tojson)"' <<< "${mappings}")
+  return "${rc}"
 }
 
 # Arguments: user, password.

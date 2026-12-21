@@ -34,3 +34,11 @@ KC_FIRSTNAME_ATTR='["givenName"]'
 set_first_name_mapper_attribute
 
 run_user_storage_sync
+
+# Again after create_client, to map the roles that are new since.
+if [[ "${KC_FULL_SCOPE_ALLOWED:-}" == false ]]; then
+  echo "------------------------------"
+  echo "| Map Roles to Client Scopes |"
+  echo "------------------------------"
+  turn_off_full_scope
+fi
